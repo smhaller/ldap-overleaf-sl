@@ -1,15 +1,15 @@
 --- ldap-overleaf-sl/sharelatex_ori/ProjectEditorHandler.js
 +++ ldap-overleaf-sl/sharelatex/ProjectEditorHandler.js
-@@ -4,7 +4,7 @@
- const Features = require('../../infrastructure/Features')
+@@ -3,7 +3,7 @@
+ let ProjectEditorHandler
  
- module.exports = ProjectEditorHandler = {
+ export default ProjectEditorHandler = {
 -  trackChangesAvailable: false,
 +  trackChangesAvailable: true,
  
-   buildProjectModelView(project, members, invites) {
-     let owner, ownerFeatures
-@@ -43,7 +43,7 @@
+   buildProjectModelView(
+     project,
+@@ -60,7 +60,7 @@
        references: false,
        referencesSearch: false,
        mendeley: false,

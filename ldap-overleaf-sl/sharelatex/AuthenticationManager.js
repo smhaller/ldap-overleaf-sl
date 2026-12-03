@@ -1,30 +1,29 @@
-const Settings = require('@overleaf/settings')
-const { User } = require('../../models/User')
-const { db, ObjectId } = require('../../infrastructure/mongodb')
-const bcrypt = require('bcrypt')
-const EmailHelper = require('../Helpers/EmailHelper')
-const {
+import fs from 'node:fs'
+import crypto from 'node:crypto'
+import { Client, ldapEscape } from '/opt/ldap-overleaf-deps/ldap-deps.cjs'
+import UserGetter from '../User/UserGetter.mjs'
+import Settings from '@overleaf/settings'
+import { User } from '../../models/User.mjs'
+import { db, ObjectId } from '../../infrastructure/mongodb.mjs'
+import bcrypt from 'bcrypt'
+import EmailHelper from '../Helpers/EmailHelper.mjs'
+import { sanitizeControlCharacters } from '../../infrastructure/Sanitize.mjs'
+
+import {
   InvalidEmailError,
   InvalidPasswordError,
   ParallelLoginError,
   PasswordMustBeDifferentError,
   PasswordReusedError,
-} = require('./AuthenticationErrors')
-const {
-  callbackify,
-  callbackifyMultiResult,
-} = require('@overleaf/promise-utils')
-const HaveIBeenPwned = require('./HaveIBeenPwned')
-const UserAuditLogHandler = require('../User/UserAuditLogHandler')
-const logger = require('@overleaf/logger')
-const DiffHelper = require('../Helpers/DiffHelper')
-const Metrics = require('@overleaf/metrics')
+} from './AuthenticationErrors.mjs'
 
-const fs = require('fs')
-const crypto = require('crypto')
-const { Client } = require('ldapts')
-const ldapEscape = require('ldap-escape')
-const UserGetter = require('../User/UserGetter')
+import { callbackify, callbackifyMultiResult } from '@overleaf/promise-utils'
+import HaveIBeenPwned from './HaveIBeenPwned.mjs'
+import UserAuditLogHandler from '../User/UserAuditLogHandler.mjs'
+import logger from '@overleaf/logger'
+import DiffHelper from '../Helpers/DiffHelper.mjs'
+import Metrics from '@overleaf/metrics'
+
 const BCRYPT_ROUNDS = Settings.security.bcryptRounds || 12
 const BCRYPT_MINOR_VERSION = Settings.security.bcryptMinorVersion || 'a'
 const MAX_SIMILARITY = 0.7
@@ -120,6 +119,9 @@ const AuthenticationManager = {
   },
 
   async authenticate(query, password, auditLog, { enforceHIBPCheck = true }) {
+    if (typeof password === 'string') {
+      password = sanitizeControlCharacters(password)
+    }
     const { user, match, external } = await AuthenticationManager._checkCredentials(
       query,
       password
@@ -216,7 +218,7 @@ const AuthenticationManager = {
     if (user) {
       return user
     }
-    const UserRegistrationHandler = require('../User/UserRegistrationHandler')
+    const { default: UserRegistrationHandler } = await import('../User/UserRegistrationHandler.mjs')
     try {
       user = await UserRegistrationHandler.promises.registerNewUser({
         email,
@@ -454,6 +456,7 @@ const AuthenticationManager = {
     if (!user || !user.email || !user._id) {
       throw new Error('invalid user object')
     }
+    password = sanitizeControlCharacters(password)
     const validationError = this.validatePassword(password, user.email)
     if (validationError) {
       throw validationError
@@ -599,7 +602,7 @@ const AuthenticationManager = {
   },
 }
 
-module.exports = {
+export default {
   _validatePasswordNotTooSimilar:
     AuthenticationManager._validatePasswordNotTooSimilar, // Private function exported for tests
   validateEmail: AuthenticationManager.validateEmail,

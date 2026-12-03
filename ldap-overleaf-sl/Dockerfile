@@ -1,102 +1,53 @@
-FROM sharelatex/sharelatex:5.5.8
-# FROM sharelatex/sharelatex:latest
-# latest might not be tested 
-# e.g. the AuthenticationManager.js script had to be adapted after versions 2.3.1 
+FROM sharelatex/sharelatex:6.3.4@sha256:8fe42ff1991cb0cd5a3750171d2c568f78cd8c75f60eba1279e5ddf6fd427271
 LABEL maintainer="Simon Haller-Seeber"
-LABEL version="0.1"
+LABEL version="6.3.4"
 
-# passed from .env (via make)
 ARG collab_text
-ARG login_text   
+ARG login_text
 ARG admin_is_sysadmin
-ARG TEXLIVE_REPOSITORY=https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final
+ARG TEXLIVE_REPOSITORY=https://mirror.ox.ac.uk/sites/ctan.org/systems/texlive/tlnet
+ARG ENABLE_SHELL_ESCAPE=false
 
-# set workdir (might solve issue #2 - see https://stackoverflow.com/questions/57534295/)
 WORKDIR /overleaf/services/web
 
-RUN npm install ldap-escape ldapts@3.2.4 && \
-    ## clean cache (might solve issue #2)
-    # npm cache clean --force && \
-    # npm install bcrypt@5.0.0 && \
+# Keep the LDAP adapter and npm dependencies outside Overleaf's Yarn PnP
+# workspace. Import the adapter by absolute path; leave PnP enabled.
+COPY ldap-deps.cjs /opt/ldap-overleaf-deps/ldap-deps.cjs
+RUN npm install --prefix /opt/ldap-overleaf-deps --omit=dev --no-audit --no-fund --save-exact ldap-escape ldapts@3.2.4 && \
+    node --input-type=module -e 'import { Client, ldapEscape } from "/opt/ldap-overleaf-deps/ldap-deps.cjs"; if (typeof Client !== "function" || typeof ldapEscape.filter !== "function" || typeof ldapEscape.dn !== "function") throw new Error("LDAP dependencies unavailable")' && \
     apt-get update && \
-    apt-get -y install libxml-libxslt-perl cpanminus libbtparse2 python3-pygments 
+    apt-get -y install libxml-libxslt-perl cpanminus libbtparse2 python3-pygments && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
 RUN tlmgr option repository "${TEXLIVE_REPOSITORY}" && \
     tlmgr update --self --all && \
     tlmgr install scheme-full && \
-    tlmgr path add && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/*
+    tlmgr path add
 
-# latex-bin must be on path to be found in compilation process
-# needed for biber epstopdf and others
-
-# overwrite some files
-COPY sharelatex/AuthenticationManager.js    /overleaf/services/web/app/src/Features/Authentication/
-COPY sharelatex/AuthenticationController.js /overleaf/services/web/app/src/Features/Authentication/
+# The repository retains historical .js filenames for patch compatibility.
+# The installed modules use the native 6.3.4 .mjs paths.
+COPY sharelatex/AuthenticationManager.js    /overleaf/services/web/app/src/Features/Authentication/AuthenticationManager.mjs
+COPY sharelatex/AuthenticationController.js /overleaf/services/web/app/src/Features/Authentication/AuthenticationController.mjs
 COPY sharelatex/ContactController.js        /overleaf/services/web/app/src/Features/Contacts/ContactController.mjs
-COPY sharelatex/ProjectEditorHandler.js     /overleaf/services/web/app/src/Features/Project/
-COPY sharelatex/TrackChangesController.js   /overleaf/services/web/app/src/Features/TrackChanges/
+COPY sharelatex/ProjectEditorHandler.js     /overleaf/services/web/app/src/Features/Project/ProjectEditorHandler.mjs
+COPY sharelatex/TrackChangesController.js   /overleaf/services/web/app/src/Features/TrackChanges/TrackChangesController.mjs
 COPY sharelatex/router.js                   /overleaf/services/web/app/src/router.mjs
-RUN node --check app/src/router.mjs && \
-    node -e 'const source = require("node:fs").readFileSync("app/src/router.mjs", "utf8"); if (!/^export default \{ initialize, rateLimiters \}/m.test(source)) throw new Error("router.mjs must export the Overleaf router as default; regenerate the 5.5.8 overlays")'
 
+RUN for file in app/src/Features/Authentication/AuthenticationManager.mjs \
+      app/src/Features/Authentication/AuthenticationController.mjs \
+      app/src/Features/Contacts/ContactController.mjs \
+      app/src/Features/Project/ProjectEditorHandler.mjs \
+      app/src/Features/TrackChanges/TrackChangesController.mjs \
+      app/src/router.mjs; do node --check "$file" || exit 1; done
 
+COPY sharelatex/login.pug       /overleaf/services/web/app/views/user/login.pug
+COPY sharelatex/admin-index.pug /overleaf/services/web/app/views/admin/index.pug
+COPY sharelatex/admin-sysadmin.pug /tmp/admin-sysadmin.pug
 
-
-
-
-# Too much changes to do inline (>10 Lines).
-#COPY sharelatex/settings.pug    /overleaf/services/web/app/views/user/
-COPY sharelatex/login.pug       /overleaf/services/web/app/views/user/
-#COPY sharelatex/navbar.pug      /overleaf/services/web/app/views/layout/
-COPY sharelatex/navbar-marketing.pug      /overleaf/services/web/app/views/layout/
-
-# Copy TrackChanges Module
-#COPY sharelatex-modules/track-changes  /overleaf/services/web/modules/track-changes
-
-
-# Non LDAP User Registration for Admins
-COPY sharelatex/admin-index.pug     /overleaf/services/web/app/views/admin/index.pug
-COPY sharelatex/admin-sysadmin.pug  /tmp/admin-sysadmin.pug
-
-    ## comment out this line to prevent sed accidently remove the brackets of the email(username) field
-    # sed -iE '/email@example.com/{n;N;N;d}' /overleaf/services/web/app/views/user/login.pug && \
-RUN sed -iE "s/email@example.com/${login_text:-user}/g" /overleaf/services/web/app/views/user/login.pug && \
-    ## Collaboration settings display (share project placeholder) | edit line 146
-    ## share.pug file was removed in later versions
-    # sed -iE "s%placeholder=.*$%placeholder=\"${collab_text}\"%g" /overleaf/services/web/app/views/project/editor/share.pug && \
-    ## extend pdflatex with option shell-esacpe ( fix for closed overleaf/overleaf/issues/217 and overleaf/docker-image/issues/45 )
-    ## do this in different ways for different sharelatex versions
-    sed -iE "s%-synctex=1\",%-synctex=1\", \"-shell-escape\",%g" /overleaf/services/clsi/app/js/LatexRunner.js && \
-    sed -iE "s%'-synctex=1',%'-synctex=1', '-shell-escape',%g" /overleaf/services/clsi/app/js/LatexRunner.js && \
-    if [ "${admin_is_sysadmin}" = "true" ] ; \
-        then cp /tmp/admin-sysadmin.pug /overleaf/services/web/app/views/admin/index.pug ; \
-        else rm /tmp/admin-sysadmin.pug ; \
-    fi 
-    # This seems to be fixed in Sharelatex 4.
-    # && \
-    # rm /overleaf/services/web/modules/user-activate/app/views/user/register.pug && \
-    ### To remove comments entirly (bug https://github.com/overleaf/overleaf/issues/678)
-    #rm /overleaf/services/web/app/views/project/editor/review-panel.pug && \
-    #touch /overleaf/services/web/app/views/project/editor/review-panel.pug
-
-
-### Nginx and Certificates
-# enable https via letsencrypt
-# RUN rm /etc/nginx/sites-enabled/sharelatex.conf
-# COPY nginx/sharelatex.conf /etc/nginx/sites-enabled/sharelatex.conf
-
-# get maintained best practice ssl from certbot
-# RUN wget https://raw.githubusercontent.com/certbot/certbot/master/certbot-nginx/certbot_nginx/_internal/tls_configs/options-ssl-nginx.conf -O /etc/nginx/options-ssl-nginx.conf && \
-#     wget https://raw.githubusercontent.com/certbot/certbot/master/certbot/certbot/ssl-dhparams.pem -O /etc/nginx/ssl-dhparams.pem 
-
-# reload nginx via cron for reneweing https certificates automatically
-# COPY nginx/nginx-reload.sh  /etc/cron.weekly/
-# RUN chmod 0744 /etc/cron.weekly/nginx-reload.sh
-
-## extract certificates from acme.json?
-# COPY nginx/nginx-cert.sh /etc/cron.weekly/
-# RUN chmod 0744 /etc/cron.weekly/nginx-cert.sh && \
-#     echo "/usr/cron.weekly/nginx-cert.sh 2>&1 > /dev/null" > /etc/rc.local && \
-#     chmod 0744 /etc/rc.local
-
+RUN sed -i "s/email@example.com/${login_text:-user}/g" app/views/user/login.pug && \
+    if [ "${admin_is_sysadmin}" = "true" ]; then cp /tmp/admin-sysadmin.pug app/views/admin/index.pug; fi && \
+    rm /tmp/admin-sysadmin.pug && \
+    if [ "${ENABLE_SHELL_ESCAPE}" = "true" ]; then \
+      sed -i "s%'-synctex=1',%'-synctex=1', '-shell-escape',%g" /overleaf/services/clsi/app/js/LatexRunner.js && \
+      grep -q -- "'-shell-escape'" /overleaf/services/clsi/app/js/LatexRunner.js; \
+    fi

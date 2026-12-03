@@ -55,14 +55,15 @@ services:
 
   sharelatex:
     restart: always
-    image: ${OVERLEAF_IMAGE:-ldap-overleaf-sl:5.5.8}
+    image: ${OVERLEAF_IMAGE:-ldap-overleaf-sl:6.3.4}
     build:
       context: ./ldap-overleaf-sl
       args:
         login_text: ${LOGIN_TEXT:-username}
         collab_text: ${COLLAB_TEXT:-Direct sharing with collaborators is enabled for activated users.}
         admin_is_sysadmin: ${ADMIN_IS_SYSADMIN:-false}
-        TEXLIVE_REPOSITORY: ${TEXLIVE_REPOSITORY:-https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final}
+        ENABLE_SHELL_ESCAPE: ${ENABLE_SHELL_ESCAPE:-false}
+        TEXLIVE_REPOSITORY: ${TEXLIVE_REPOSITORY:-https://mirror.ox.ac.uk/sites/ctan.org/systems/texlive/tlnet}
     depends_on:
       mongo:
         condition: service_healthy
@@ -75,6 +76,7 @@ services:
     privileged: false
     networks:
       - web
+      - backend
     expose:
       - 80
       - 443
@@ -82,6 +84,7 @@ services:
       - ${MYDATA}/sharelatex:/var/lib/overleaf
     labels:
       - "traefik.enable=true"
+      - "traefik.docker.network=web"
       # handle https traffic
       - "traefik.http.routers.sharel-secured.rule=Host(`${MYDOMAIN}`)"
       - "traefik.http.routers.sharel-secured.tls=true"
@@ -99,7 +102,7 @@ services:
 
     environment:
       OVERLEAF_APP_NAME: Overleaf
-      OVERLEAF_MONGO_URL: mongodb://mongo/sharelatex
+      OVERLEAF_MONGO_URL: mongodb://mongo/sharelatex?replicaSet=overleaf
       OVERLEAF_SITE_URL: https://${MYDOMAIN}
       OVERLEAF_NAV_TITLE: Overleaf - run by ${MYDOMAIN}
       #OVERLEAF_HEADER_IMAGE_URL: https://${MYDOMAIN}/logo.svg
@@ -123,9 +126,12 @@ services:
       # https://github.com/overleaf/overleaf/issues/628
       # https://github.com/overleaf/web/issues/367
       # Fixed in 2.0.2 (Release date: 2019-11-26)
-      OVERLEAF_ALLOW_PUBLIC_ACCESS: "true"
-      OVERLEAF_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING: "true"
+      OVERLEAF_ALLOW_PUBLIC_ACCESS: ${OVERLEAF_ALLOW_PUBLIC_ACCESS:-true}
+      OVERLEAF_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING: ${OVERLEAF_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING:-true}
+      OVERLEAF_DISABLE_LINK_SHARING: ${OVERLEAF_DISABLE_LINK_SHARING:-false}
 
+      # Required by Overleaf 6.3.4; generate once and retain with backups.
+      OVERLEAF_INVITE_TOKEN_SECRET: ${OVERLEAF_INVITE_TOKEN_SECRET:-}
       OVERLEAF_SECURE_COOKIE: "true"
       OVERLEAF_BEHIND_PROXY: "true"
 
@@ -170,7 +176,7 @@ services:
 
   mongo:
     restart: always
-    image: mongo:${MONGO_VERSION:-6.0}
+    image: mongo:${MONGO_VERSION:-8.0}
     container_name: mongo
     expose:
       - 27017
@@ -183,30 +189,43 @@ services:
       timeout: 10s
       retries: 5
     networks:
-      - web
+      - backend
     command: "--replSet overleaf"
 
   mongoinit:
-    image: mongo:${MONGO_VERSION:-6.0}
+    image: mongo:${MONGO_VERSION:-8.0}
 #    # this container will exit after executing the command
     restart: "no"
     depends_on:
       mongo:
         condition: service_healthy
     entrypoint:
-      [
-        "mongosh",
-        "--host",
-        "mongo:27017",
-        "--eval",
-        'try { rs.status() } catch (error) { if (error.code !== 94) throw error; const result = rs.initiate({ _id: "overleaf", members: [ { _id: 0, host: "mongo:27017" } ] }); if (!result.ok) throw new Error(result.errmsg); }',
-      ]
+      - mongosh
+      - mongodb://mongo:27017/admin?directConnection=true
+      - --quiet
+      - --eval
+      - |
+        try {
+          rs.status()
+        } catch (e) {
+          if (e.code !== 94) throw e;
+          const result = rs.initiate({
+            _id: "overleaf",
+            members: [{_id: 0, host: "mongo:27017"}]
+          });
+          if (!result.ok) throw new Error(result.errmsg);
+        }
+        for (let i = 0; i < 60; i++) {
+          if (db.hello().isWritablePrimary) quit(0);
+          sleep(1000);
+        }
+        quit(1);
     networks:
-      - web
+      - backend
 
   redis:
     restart: always
-    image: redis:6.2
+    image: redis:${REDIS_VERSION:-7.4}
     command: ["redis-server", "--appendonly", "${REDIS_AOF:-no}"]
     container_name: redis
     # modify to get rid of the redis issue #35 and #19 with a better solution
@@ -227,8 +246,10 @@ services:
       timeout: 5s
       retries: 5
     networks:
-      - web
+      - backend
 
 networks:
   web:
     external: true
+  backend:
+    internal: true

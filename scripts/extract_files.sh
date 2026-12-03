@@ -3,14 +3,13 @@
 set -e
 
 CONTAINER_FILE_PATHS=(
-    "/overleaf/services/web/app/src/Features/Authentication/AuthenticationManager.js"
-    "/overleaf/services/web/app/src/Features/Authentication/AuthenticationController.js"
+    "/overleaf/services/web/app/src/Features/Authentication/AuthenticationManager.mjs"
+    "/overleaf/services/web/app/src/Features/Authentication/AuthenticationController.mjs"
     "/overleaf/services/web/app/src/Features/Contacts/ContactController.mjs"
-    "/overleaf/services/web/app/src/Features/Project/ProjectEditorHandler.js"
+    "/overleaf/services/web/app/src/Features/Project/ProjectEditorHandler.mjs"
     "/overleaf/services/web/app/src/router.mjs"
     "/overleaf/services/web/app/views/user/login.pug"
     "/overleaf/services/web/app/views/layout/navbar-marketing.pug"
-    "/overleaf/services/web/app/views/layout/navbar-marketing-bootstrap-5.pug"
     "/overleaf/services/web/app/views/admin/index.pug"
     "/overleaf/services/web/app/views/admin/index.pug"
 )
@@ -23,7 +22,6 @@ FILENAMES=(
     "router.js"
     "login.pug"
     "navbar-marketing.pug"
-    "navbar-marketing-bootstrap-5.pug"
     "admin-index.pug"
     "admin-sysadmin.pug"
 )
@@ -44,6 +42,9 @@ fi
 
 mkdir -p "$HOST_TARGET_PATH"
 IMAGE="sharelatex/sharelatex:$VERSION"
+if [[ "$VERSION" == "6.3.4" ]]; then
+    IMAGE="$IMAGE@sha256:8fe42ff1991cb0cd5a3750171d2c568f78cd8c75f60eba1279e5ddf6fd427271"
+fi
 
 echo "Creating stopped container from image \"$IMAGE\"..."
 CONTAINER_ID=$(docker create "$IMAGE")
@@ -56,5 +57,5 @@ for i in "${!CONTAINER_FILE_PATHS[@]}"; do
     docker cp "$CONTAINER_ID:$file_path" "$new_target_path"
 done
 
-touch "$HOST_TARGET_PATH/TrackChangesController.js"
+truncate -s 0 "$HOST_TARGET_PATH/TrackChangesController.js"
 echo "Extraction complete."

@@ -8,4 +8,4 @@
 +								a(href='/admin/register') Register non LDAP User
  							.ol-tabs(data-ol-bookmarkable-tabset)
  								.nav-tabs-container
- 									ul.nav.nav-tabs.align-left(role="tablist")
+ 									ul.nav.nav-tabs.align-left(role='tablist')
