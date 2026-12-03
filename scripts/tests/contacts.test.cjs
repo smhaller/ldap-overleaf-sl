@@ -26,26 +26,26 @@ function fixture(options = {}) {
     { _id: 'first', email: 'first@example.org', last_name: 'Local' },
   ]
   const dependencies = {
-    '../Authentication/SessionManager.js': {
+    '../Authentication/SessionManager.mjs': {
       getLoggedInUserId(session) {
         calls.push(['session', session])
         return session.userId
       },
     },
-    './ContactManager.js': { promises: {
+    './ContactManager.mjs': { promises: {
       async getContactIds(...args) {
         calls.push(['ids', ...args])
         if (options.localError) throw options.localError
         return ['first', 'second', 'holding']
       },
     } },
-    '../User/UserGetter.js': { promises: {
+    '../User/UserGetter.mjs': { promises: {
       async getUsers(...args) {
         calls.push(['users', ...args])
         return locals.slice()
       },
     } },
-    '../../infrastructure/Modules.js': { promises: { hooks: {
+    '../../infrastructure/Modules.mjs': { promises: { hooks: {
       async fire(...args) {
         calls.push(['hooks', ...args])
         if (options.hookError) throw options.hookError
@@ -68,7 +68,7 @@ function fixture(options = {}) {
         return Buffer.from('custom CA')
       },
     },
-    ldapts: { Client: class {
+    '/opt/ldap-overleaf-deps/ldap-deps.cjs': { Client: class {
       constructor(settings) {
         calls.push(['client', settings])
         if (options.constructorError) throw options.constructorError
@@ -131,7 +131,7 @@ test('overlay retains pinned native flow with only awaited LDAP enrichment', () 
   const source = fs.readFileSync(overlay, 'utf8')
   const native = fs.readFileSync(original, 'utf8')
   const stripped = source
-    .replace("import fs from 'node:fs'\nimport { Client } from 'ldapts'\n", '')
+    .replace("import fs from 'node:fs'\nimport { Client } from '/opt/ldap-overleaf-deps/ldap-deps.cjs'\n", '')
     .replace('  contacts = await getLdapContacts(contacts)\n\n', '')
     .replace(/async function getLdapContacts\(contacts\) \{[\s\S]*?\n\}\n\n(?=export default)/, '')
   assert.equal(stripped, native)
@@ -153,7 +153,7 @@ for (const enabled of [undefined, 'false', '1', '']) {
       id: 'first', email: 'first@example.org', first_name: '', last_name: 'Local', type: 'user',
     })
     assert.equal(current.calls.some(call => call[0] === 'client'), false)
-    assert.deepEqual(plain(current.calls[1]), ['ids', 'current-user', { limit: 50 }])
+    assert.deepEqual(plain(current.calls[1]), ['ids', 'current-user', 50])
     assert.deepEqual(plain(current.calls[2]), ['users', ['first', 'second', 'holding'], {
       email: 1, first_name: 1, last_name: 1, holdingAccount: 1,
     }])
@@ -267,6 +267,7 @@ for (const failure of ['localError', 'hookError']) {
 
 test('contact diff is exactly the generated baseline-to-overlay patch', () => {
   const generated = spawnSync('diff', [
+    '-u', '--label', 'ldap-overleaf-sl/sharelatex_ori/ContactController.js', '--label', 'ldap-overleaf-sl/sharelatex/ContactController.js',
     'ldap-overleaf-sl/sharelatex_ori/ContactController.js',
     'ldap-overleaf-sl/sharelatex/ContactController.js',
   ], { cwd: root, encoding: 'utf8' })

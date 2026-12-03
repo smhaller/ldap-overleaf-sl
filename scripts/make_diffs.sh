@@ -11,7 +11,7 @@ for modified_file in "$MODIFIED_DIR"/*; do
 
     if [ -f "$raw_file" ]; then
         diff_output="$DIFFS_DIR/${filename}.diff"
-        diff "$raw_file" "$modified_file" > "$diff_output"
+        diff -u --label "$raw_file" --label "$modified_file" "$raw_file" "$modified_file" > "$diff_output"
         status=$?
         if [[ "$status" -gt 1 ]]; then
             exit "$status"
@@ -20,3 +20,5 @@ for modified_file in "$MODIFIED_DIR"/*; do
         echo "No matching file for $filename in $ORI_DIR."
     fi
 done
+
+cp "$MODIFIED_DIR/TrackChangesController.js" "$DIFFS_DIR/TrackChangesController.js"

@@ -1,14 +1,14 @@
 --- ldap-overleaf-sl/sharelatex_ori/router.js
 +++ ldap-overleaf-sl/sharelatex/router.js
-@@ -36,6 +36,7 @@
+@@ -35,6 +35,7 @@
  import PasswordResetRouter from './Features/PasswordReset/PasswordResetRouter.mjs'
  import StaticPagesRouter from './Features/StaticPages/StaticPagesRouter.mjs'
- import ChatController from './Features/Chat/ChatController.js'
-+import TrackChangesController from './Features/TrackChanges/TrackChangesController.js'
- import Modules from './infrastructure/Modules.js'
+ import ChatController from './Features/Chat/ChatController.mjs'
++import TrackChangesController from './Features/TrackChanges/TrackChangesController.mjs'
+ import Modules from './infrastructure/Modules.mjs'
  import {
    RateLimiter,
-@@ -217,9 +218,22 @@
+@@ -248,9 +249,22 @@
      CaptchaMiddleware.canSkipCaptcha
    )
  
@@ -32,7 +32,7 @@
    webRouter.post(
      '/login',
      RateLimiterMiddleware.rateLimit(overleafLoginRateLimiter), // rate limit IP (20 / 60s)
-@@ -1267,6 +1281,31 @@
+@@ -1310,6 +1324,31 @@
  
    webRouter.get('/unsupported-browser', renderUnsupportedBrowserPage)
  

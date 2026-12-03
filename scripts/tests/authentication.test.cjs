@@ -8,21 +8,9 @@ const root = path.resolve(__dirname, '../..')
 const sourceDir = path.join(root, 'ldap-overleaf-sl/sharelatex')
 const audit = { ipAddress: '127.0.0.1', info: { method: 'Password login' } }
 
+const loadOverlay = require('./load-overlay.cjs')
 function load(filename, mocks, globals = {}) {
-  const module = { exports: {} }
-  vm.runInNewContext(fs.readFileSync(path.join(sourceDir, filename), 'utf8'), {
-    module,
-    exports: module.exports,
-    require(name) {
-      assert.ok(Object.hasOwn(mocks, name), `Unstubbed dependency: ${name}`)
-      return mocks[name]
-    },
-    URL,
-    URLSearchParams,
-    Buffer,
-    ...globals,
-  }, { filename })
-  return module.exports
+  return loadOverlay(fs.readFileSync(path.join(sourceDir, filename), 'utf8'), filename, mocks, globals)
 }
 
 const callbackify = fn => function (...args) {
@@ -137,6 +125,7 @@ function fixture(options = {}) {
       async hash(password) { calls.hashes.push(password); return 'new-hash' },
     },
     '../Helpers/EmailHelper': emailHelper,
+    '../../infrastructure/Sanitize': { sanitizeControlCharacters: value => value },
     './AuthenticationErrors': errors,
     '@overleaf/promise-utils': promiseUtils,
     './HaveIBeenPwned': { promises: { async checkPasswordForReuse(password) {
@@ -153,8 +142,7 @@ function fixture(options = {}) {
     '@overleaf/metrics': { inc() {} },
     fs: { existsSync: () => true, readFileSync: () => Buffer.from('CA') },
     crypto: require('node:crypto'),
-    ldapts: { Client },
-    'ldap-escape': { filter: escape(/[()*\\\0]/g), dn: escape(/[,=+<>#;"\\\0]/g) },
+    '/opt/ldap-overleaf-deps/ldap-deps.cjs': { Client, ldapEscape: { filter: escape(/[()*\\\0]/g), dn: escape(/[,=+<>#;"\\\0]/g) } },
     '../User/UserGetter': { promises: getter },
     '../User/UserRegistrationHandler': { promises: { async registerNewUser(details) {
       calls.registrations.push(details)
@@ -362,9 +350,11 @@ function oauthFixture(options = {}) {
     '@overleaf/settings': auth.mocks['@overleaf/settings'],
     'basic-auth': noop,
     tsscmp: (expected, actual) => expected === actual,
-    '../User/UserHandler': { populateTeamInvites(user, callback) { callback() } },
+    '../User/UserHandler': { promises: { async populateTeamInvites() {} } },
+    '../SplitTests/SplitTestHandler': { promises: { async userMaintenanceOnLogin() {} } },
+    '../../infrastructure/Validation': { z: { object: value => value, string: () => ({ optional() {} }) } },
     '../User/UserSessionsManager': { trackSession: noop },
-    '../Analytics/AnalyticsManager': { recordEventForUserInBackground: (...args) => calls.events.push(args), identifyUser: noop },
+    '../Analytics/AnalyticsManager': { recordEventForMongoUserInBackground: (...args) => calls.events.push(args), identifyUser: noop },
     passport: {},
     '../Notifications/NotificationsBuilder': { ipMatcherAffiliation: () => ({ create: noop }) },
     '../Helpers/UrlHelper': { getSafeRedirectPath: value => value },

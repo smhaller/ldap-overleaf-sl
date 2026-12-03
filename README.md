@@ -12,19 +12,27 @@ If overleaf-cep covers your requirements, we recommend considering it before usi
 
 This repository adds independent local-password, LDAP and OAuth authentication to
 [Overleaf Community Edition](https://github.com/overleaf/overleaf). The image is
-based on `sharelatex/sharelatex:5.5.8`; overlays target its verified source revision
-`25577379fc4c3c1d6aa4569f1fa8547c541c848f`, not the moving `main` branch.
+based on `sharelatex/sharelatex:6.3.4`, pinned to the exact image digest
+`sha256:8fe42ff1991cb0cd5a3750171d2c568f78cd8c75f60eba1279e5ddf6fd427271`.
+Overlays were rebased onto files extracted from this image, not the moving `main` branch.
+The LDAP dependencies are installed separately under `/opt/ldap-overleaf-deps`
+and imported through a CommonJS adapter, so the upstream Yarn Plug'n'Play
+dependency graph remains intact. The Docker build checks that the adapter loads
+with the image's own Node.js loader before performing the TeX Live installation.
 The original LDAP implementation was inspired by
 [worksasintended](https://github.com/worksasintended).
 
 ### Deployment
 
 [docker-compose.yml](docker-compose.yml) is the canonical, consolidated stack:
-Traefik, Overleaf, MongoDB 6.0, an idempotent `mongoinit`, and Redis 6.2.
+Traefik, Overleaf, MongoDB 8.0, an idempotent `mongoinit`, and Redis 7.4.
 Traefik obtains and renews TLS certificates automatically through ACME; no
 Certbot deployment is required. Only Traefik publishes host ports `80`, `443`
 and `8443`. There is no insecure `8080` dashboard or public MongoDB route.
-MongoDB and Redis are not host-published; restrict access to the shared network.
+MongoDB, Redis and the replica-set initializer are isolated on the internal
+`backend` network. Only Overleaf and Traefik attach to the external `web` network;
+Overleaf attaches to both. The initializer waits for a writable primary before
+the application starts.
 
 The `web` network remains external. Create it before startup:
 
@@ -45,8 +53,15 @@ Install [Docker Engine](https://docs.docker.com/engine/install/) and the
 installations must follow the migration section before starting this stack.**
 
 ```bash
+umask 077
 cp .env.example .env
 # Edit .env for your domain, storage, SMTP and authentication settings.
+# Generate the required secret once, if not already configured:
+if ! grep -q '^OVERLEAF_INVITE_TOKEN_SECRET=' .env; then
+    secret=$(openssl rand -base64 32) &&
+    printf '\nOVERLEAF_INVITE_TOKEN_SECRET=%s\n' "$secret" >> .env
+    unset secret
+fi
 make build
 docker compose up -d
 docker compose logs -f sharelatex
@@ -56,18 +71,33 @@ docker compose logs -f sharelatex
 new installations. `.env` stays local and ignored, and has been removed from the
 Git index. Institution-specific Compose variants have been removed; configure
 LDAP, OAuth, SMTP and storage through the local `.env` instead.
+Overleaf 6.3.4 requires a persistent, random `OVERLEAF_INVITE_TOKEN_SECRET`.
+The application refuses to start when it is missing or empty. Generate a value
+with `openssl rand -base64 32`, store it in the local `.env`, and keep it stable
+across restarts and upgrades; place it in protected configuration backups.
+If upgrading a site that already has an invite-token secret, retain that value.
 Do not commit secrets. Compose reads `.env`; [Makefile](Makefile) does not include
 or execute it. `make build` runs `docker compose build sharelatex` and does not
 start any database or application containers.
 
 | Setting | New-install template | Canonical Compose fallback when absent |
 | --- | --- | --- |
-| `OVERLEAF_IMAGE` | `ldap-overleaf-sl:5.5.8` | `ldap-overleaf-sl:5.5.8` |
-| `MONGO_VERSION` | `6.0` | `6.0` |
+| `OVERLEAF_IMAGE` | `ldap-overleaf-sl:6.3.4` | `ldap-overleaf-sl:6.3.4` |
+| `MONGO_VERSION` | `8.0` | `8.0` |
+| `REDIS_VERSION` | `7.4` | `7.4` |
 | `ALLOW_EMAIL_LOGIN` | `true` | `true` |
 | `ALLOW_LDAP_LOGIN` | `false` | `true` (inactive without `LDAP_SERVER`) |
 | `OAUTH2_ENABLED` | `false` | `false` |
 | `REDIS_AOF` | `yes` | `no` (protect existing RDB installations) |
+| `OVERLEAF_ALLOW_PUBLIC_ACCESS` | `false` | `true` (backward compatibility) |
+| `OVERLEAF_ALLOW_ANONYMOUS_READ_AND_WRITE_SHARING` | `false` | `true` (backward compatibility) |
+| `OVERLEAF_DISABLE_LINK_SHARING` | `true` | `false` (backward compatibility) |
+
+New private installations should use the template's restrictive access flags.
+Sites that need existing public link-sharing behaviour can explicitly select
+the old values. Authentication via LDAP or OAuth is not, on its own, an
+authorization boundary: configure the external provider to admit only trusted
+users, and do not expose an uninitialized deployment to other users.
 
 Set `MYDOMAIN` to the public FQDN, `MYMAIL` to the administrator/ACME email,
 and `MYDATA` to the persistent storage root. Keep these mount locations:
@@ -92,11 +122,20 @@ after changing them. `COLLAB_TEXT` is retained for compatibility, but the old
 sharing-template substitution is disabled. Both `ADMIN_IS_SYSADMIN=false` and
 `true` select templates with native admin controls, including registration and
 maintenance controls; `false` no longer means a restricted admin interface.
-For initial administrator creation, follow the upstream
-[Quick Start Guide](https://github.com/overleaf/overleaf/wiki/Quick-Start-Guide).
+For initial administrator creation, restrict access until the first administrator
+has been created. The 6.3.4 command-line form is:
 
-**Compilation has shell escape enabled. Use this deployment only with trusted
-users; it is not an isolated service for arbitrary untrusted TeX submissions.**
+```bash
+docker compose exec sharelatex bash -c 'cd /overleaf/services/web && node modules/server-ce-scripts/scripts/create-user.mjs --admin --email="$1"' _ "admin@example.org"
+```
+
+Keep the generated password reset link private. See the upstream
+[user management guide](https://docs.overleaf.com/on-premises/user-and-project-management/user-management).
+
+**Full shell escape is disabled by default.** Set the build argument
+`ENABLE_SHELL_ESCAPE=true` only if you explicitly need the former behaviour.
+Even without full shell escape, Community Edition compiles are not sandboxed.
+Only allow trusted users; this is not an isolated service for untrusted TeX submissions.
 
 ### Authentication
 
@@ -199,7 +238,31 @@ does not independently establish ownership from an arbitrary profile claim.
 Name mappings and the optional trusted admin claim apply when creating an account.
 Do not map an untrusted/self-editable claim to admin privileges.
 
-### Migrating 5.0.x to 5.5.8
+### Migrating 5.5.8 to 6.3.4
+
+Do not start this Compose configuration against an existing MongoDB 6 data
+directory. Follow the [6.x release notes](https://docs.overleaf.com/on-premises/release-notes/release-notes-6.x.x),
+[binary files migration](https://docs.overleaf.com/on-premises/release-notes/release-notes-5.x.x/binary-files-migration)
+and [MongoDB upgrade guide](https://docs.overleaf.com/on-premises/maintenance/updating-mongodb).
+
+- Back up the entire persistent data tree and configuration after shutting down
+  the web application cleanly; verify restore on separate storage.
+- Complete and verify the binary files migration using the existing 5.5 release.
+- Upgrade MongoDB on the restored copy from 6.0 to 7.0 and set FCV 7.0 before
+  moving to 8.0 and FCV 8.0. Never skip the intermediate major release.
+- Upgrade Redis to 7.4 while preserving the previous persistence configuration.
+- Test the new Overleaf image on the copy, including login, projects, file
+  attachments, history, sharing and compilation. Keep the original data and
+  image for rollback; downgrading the migrated database in place is not rollback.
+- Configure and retain the required invite-token secret.
+- Explicitly update local environment settings for the new image and database
+  versions only after the staging validation succeeds. Do not copy a site-specific
+  configuration or credentials into the repository.
+
+### Historical migration: 5.0.x to 5.5.8
+
+The following procedure is for the former v5.5.8 branch only. Use that branch's
+Compose and Dockerfile when performing it; do not use the 6.3.4 configuration.
 
 **Do not launch the new stack yet.** Overleaf 5.5 requires MongoDB 6.0 with
 featureCompatibilityVersion (FCV) `6.0`. Test the procedure on restored data first.
@@ -297,12 +360,11 @@ the wrong persistence state. Keep `REDIS_AOF=no` until a deliberate, backed-up
 has been completed and verified. `REDIS_AOF=yes` in the template is appropriate
 for a **new, empty** installation.
 
-TeX Live moves from 2023 to 2025; this can change compilation output, not the
-database format. The build installs `scheme-full` from the TLS-verified historic
-repository `https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2025/tlnet-final`.
-Override `TEXLIVE_REPOSITORY` in `.env` (Compose build argument), or use
-`--build-arg TEXLIVE_REPOSITORY=...` with a direct Docker build. Use a matching
-2025 archive and retain TLS verification; do not use a rolling cross-year mirror.
+TeX Live 2026 is supplied by the 6.3.4 base image. The build installs
+`scheme-full` from the TLS-verified CTAN repository. Set `TEXLIVE_REPOSITORY`
+to a reachable mirror for the same TeX Live year, or the matching historic
+2026 archive once that year is frozen. Do not disable repository verification
+or use a repository from a different TeX Live release.
 
 ### Verification and Development
 
@@ -315,7 +377,7 @@ in `/var/log/overleaf`. Real LDAP/OAuth providers, SMTP and ACME need deployment
 Regenerate overlays against the pinned release only after reviewing source/API changes:
 
 ```bash
-bash scripts/extract_files.sh 5.5.8
+bash scripts/extract_files.sh 6.3.4
 bash scripts/apply_diffs.sh
 # After intentional overlay changes:
 bash scripts/make_diffs.sh
@@ -323,12 +385,16 @@ bash scripts/make_diffs.sh
 
 Extraction uses a stopped container and cleans it up. Patch application rejects
 missing originals and failed hunks. Run the reproducible regression suite
-(Node 22 recommended):
+(Node 24, matching the base image):
 
 ```bash
 npm --prefix scripts/tests ci
 npm --prefix scripts/tests test
 ```
+
+For an isolated test container without Docker or Git metadata, set
+`SKIP_HOST_TESTS=1`; run the skipped Compose and Git tests on the host before
+finalizing the release.
 
 Tests cover authentication, LDAP contacts, editor/review APIs, Pug rendering and
 deployment overlays. Dependency stubs do not replace real-container migration or

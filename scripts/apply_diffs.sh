@@ -20,7 +20,7 @@ for diff_file in "$DIFFS_DIR"/*.diff; do
     if [ -f "$original_file" ]; then
         cp "$original_file" "$patched_file"
         if [[ -s "$diff_file" ]]; then
-            patch --batch --fuzz=0 "$patched_file" "$diff_file"
+            patch --batch --forward --fuzz=0 "$patched_file" "$diff_file"
         fi
     else
         echo "No original file for $filename in $ORI_DIR." >&2

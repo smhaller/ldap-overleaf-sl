@@ -1,13 +1,13 @@
-const ChatApiHandler = require('../Chat/ChatApiHandler')
-const ChatManager = require('../Chat/ChatManager')
-const EditorRealTimeController = require('../Editor/EditorRealTimeController')
-const SessionManager = require('../Authentication/SessionManager')
-const UserInfoManager = require('../User/UserInfoManager')
-const UserInfoController = require('../User/UserInfoController')
-const DocstoreManager = require('../Docstore/DocstoreManager')
-const DocumentUpdaterHandler = require('../DocumentUpdater/DocumentUpdaterHandler')
-const CollaboratorsGetter = require('../Collaborators/CollaboratorsGetter')
-const { Project } = require('../../models/Project')
+import ChatApiHandler from '../Chat/ChatApiHandler.mjs'
+import ChatManager from '../Chat/ChatManager.mjs'
+import EditorRealTimeController from '../Editor/EditorRealTimeController.mjs'
+import SessionManager from '../Authentication/SessionManager.mjs'
+import UserInfoManager from '../User/UserInfoManager.mjs'
+import UserInfoController from '../User/UserInfoController.mjs'
+import DocstoreManager from '../Docstore/DocstoreManager.mjs'
+import DocumentUpdaterHandler from '../DocumentUpdater/DocumentUpdaterHandler.mjs'
+import CollaboratorsGetter from '../Collaborators/CollaboratorsGetter.mjs'
+import { Project } from '../../models/Project.mjs'
 
 function requestError(message, status = 400) {
   return Object.assign(new Error(message), { status })
@@ -50,7 +50,7 @@ const handlers = {
     const { project_id: projectId, doc_id: docId } = req.params
     const { change_ids: changeIds } = req.body
     if (!Array.isArray(changeIds) || changeIds.some(changeId => typeof changeId !== 'string')) throw requestError('change_ids must be an array of strings')
-    await DocumentUpdaterHandler.promises.acceptChanges(projectId, docId, changeIds)
+    await DocumentUpdaterHandler.promises.acceptChanges(projectId, docId, changeIds, loggedInUserId(req))
     EditorRealTimeController.emitToRoom(projectId, 'accept-changes', docId, changeIds)
     res.sendStatus(204)
   },
@@ -127,7 +127,7 @@ const handlers = {
   },
 }
 
-module.exports = Object.fromEntries(
+export default Object.fromEntries(
   Object.entries(handlers).map(([name, handler]) => [
     name,
     (req, res, next) => handler(req, res).catch(next),

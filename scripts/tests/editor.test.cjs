@@ -11,19 +11,12 @@ const original = path.join(root, 'ldap-overleaf-sl/sharelatex_ori')
 const read = name => fs.readFileSync(path.join(overlay, name), 'utf8')
 const plain = value => JSON.parse(JSON.stringify(value))
 
+const loadOverlay = require('./load-overlay.cjs')
 function load(name, dependencies) {
-  const moduleObject = { exports: {} }
-  vm.runInNewContext(read(name), {
-    module: moduleObject,
-    require(dependency) {
-      assert.ok(dependency in dependencies, `unexpected dependency: ${dependency}`)
-      return dependencies[dependency]
-    },
-  }, { filename: name })
-  return moduleObject.exports
+  return loadOverlay(read(name), name, dependencies)
 }
 
-function editor(historyBlobs = true) {
+function editor() {
   return load('ProjectEditorHandler.js', {
     lodash: {
       defaults(target, defaults) {
@@ -38,7 +31,6 @@ function editor(historyBlobs = true) {
       ),
     },
     path,
-    '../../infrastructure/Features': { hasFeature: () => historyBlobs },
   })
 }
 
@@ -99,17 +91,17 @@ test('modern editor preserves bibliography, pending roles, file hashes and featu
     mainBibliographyDoc_id: 'bibliography',
     rootFolder: [{ fileRefs: [null, { hash: 'blob' }] }],
     track_changes: { __guests__: true },
-  }, [{ user: { _id: 'owner', features: {} }, privilegeLevel: 'owner', pendingEditor: true }], [])
+  }, { user: { _id: 'owner', features: {} }, privilegeLevel: 'owner', pendingEditor: true }, [], [], false)
   assert.equal(result.mainBibliographyDoc_id, 'bibliography')
   assert.equal(result.owner.pendingEditor, true)
   assert.equal(result.rootFolder[0].fileRefs[0].hash, 'blob')
   assert.equal(result.features.trackChanges, true)
   assert.equal(result.features.trackChangesVisible, true)
   assert.deepEqual(plain(result.trackChangesState), { __guests__: true })
-  assert.equal('hash' in editor(false).buildFileModelView({ hash: 'blob' }), false)
-  const disabled = handler.buildProjectModelView({ rootFolder: [{}] }, [
+  assert.equal(handler.buildFileModelView({ hash: 'blob' }).hash, 'blob')
+  const disabled = handler.buildProjectModelView({ rootFolder: [{}] },
     { user: { features: { trackChanges: false, trackChangesVisible: false } }, privilegeLevel: 'owner' },
-  ], [])
+  [], [], false)
   assert.equal(disabled.features.trackChanges, false)
   assert.equal(disabled.features.trackChangesVisible, false)
 })
@@ -153,7 +145,7 @@ test('database failures are forwarded with no event or success response', async 
 test('accept changes uses the pinned promise signature and emits after success', async () => {
   const fixture = review()
   assert.equal((await fixture.invoke('acceptChanges', { change_ids: ['change'] })).status, 204)
-  assert.deepEqual(plain(fixture.calls), [['doc.acceptChanges', 'project', 'doc', ['change']]])
+  assert.deepEqual(plain(fixture.calls), [['doc.acceptChanges', 'project', 'doc', ['change'], fixture.ownerId]])
   assert.deepEqual(plain(fixture.events), [['project', 'accept-changes', 'doc', ['change']]])
   assert.equal((await fixture.invoke('acceptChanges', { change_ids: 'change' })).error.status, 400)
 })
@@ -279,15 +271,13 @@ test('admin templates retain native tabs, CSRF forms and registration without An
     for (const action of ['messages', 'messages/clear', 'openEditor', 'closeEditor', 'disconnectAllUsers']) {
       assert.ok(source.includes(`/admin/${action}`))
     }
-    assert.match(source, /name="_csrf"/)
+    assert.match(source, /name=[\x27"]_csrf[\x27"]/)
   }
 })
 
-test('pinned Bootstrap 5 navbar and LDAP/OAuth markup are present', () => {
-  const navbar = read('navbar-marketing-bootstrap-5.pug')
-  assert.equal(navbar, fs.readFileSync(path.join(original, 'navbar-marketing-bootstrap-5.pug'), 'utf8'))
-  assert.match(navbar, /data-bs-toggle="dropdown"/)
-  assert.match(navbar, /href="\/admin\/user"/)
+test('native navbar and LDAP/OAuth markup are preserved', () => {
+  assert.equal(read('navbar-marketing.pug'), fs.readFileSync(path.join(original, 'navbar-marketing.pug'), 'utf8'))
+  assert.ok(!fs.existsSync(path.join(overlay, 'navbar-marketing-bootstrap-5.pug')))
   const login = read('login.pug')
   assert.match(login, /type='text'/)
   assert.match(login, /OAUTH2_ENABLED === 'true'/)
@@ -297,7 +287,7 @@ test('pinned Bootstrap 5 navbar and LDAP/OAuth markup are present', () => {
 test('all owned diffs and the Dockerfile compatibility controller match working files', () => {
   for (const name of [
     'router.js', 'ProjectEditorHandler.js', 'TrackChangesController.js',
-    'login.pug', 'navbar-marketing.pug', 'navbar-marketing-bootstrap-5.pug',
+    'login.pug', 'navbar-marketing.pug',
     'admin-index.pug', 'admin-sysadmin.pug',
   ]) {
     const originalPath = `ldap-overleaf-sl/sharelatex_ori/${name}`
@@ -328,7 +318,7 @@ test('Pug renders native admin and login templates', { skip: !process.env.PUG_MO
     const source = read(name).replace(/^extends .*\n/m, '').replace(/^include .*\n/gm, '')
     const html = pug.render(mixins + source, locals)
     if (name === 'login.pug') {
-      assert.match(html, /type="text" name="email"/)
+      assert.match(html, /name="email" type="text"/)
       assert.match(html, /Log in via Institution/)
       assert.doesNotMatch(pug.render(mixins + source, { ...locals, process: { env: {} } }), /oauth\/redirect/)
     } else {
@@ -357,4 +347,20 @@ test('OAuth login renders exactly the configured password fallback modes', { ski
     assert.equal(html.includes('type="password"'), local || ldap)
     assert.equal(html.includes('href="/user/password/reset"'), local)
   }
+})
+test('restricted editor model never exposes members or invitations', () => {
+  const model = editor().buildProjectModelView(
+    { owner_ref: 'owner', rootFolder: [{}] },
+    { user: { _id: 'owner', email: 'private@example.test' } },
+    [{ user: { _id: 'member' } }], [{ email: 'invite@example.test' }], true
+  )
+  assert.deepEqual(plain(model.owner), { _id: 'owner' })
+  assert.deepEqual(plain(model.members), [])
+  assert.deepEqual(plain(model.invites), [])
+})
+
+test('accepting changes requires a logged-in actor', async () => {
+  const fixture = review()
+  assert.equal((await fixture.invoke('acceptChanges', { change_ids: ['change'] }, {}, null)).error.status, 401)
+  assert.equal(fixture.calls.length, 0)
 })

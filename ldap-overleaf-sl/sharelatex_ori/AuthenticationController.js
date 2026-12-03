@@ -1,32 +1,44 @@
-const AuthenticationManager = require('./AuthenticationManager')
-const SessionManager = require('./SessionManager')
-const OError = require('@overleaf/o-error')
-const LoginRateLimiter = require('../Security/LoginRateLimiter')
-const UserUpdater = require('../User/UserUpdater')
-const Metrics = require('@overleaf/metrics')
-const logger = require('@overleaf/logger')
-const querystring = require('querystring')
-const Settings = require('@overleaf/settings')
-const basicAuth = require('basic-auth')
-const tsscmp = require('tsscmp')
-const UserHandler = require('../User/UserHandler')
-const UserSessionsManager = require('../User/UserSessionsManager')
-const Analytics = require('../Analytics/AnalyticsManager')
-const passport = require('passport')
-const NotificationsBuilder = require('../Notifications/NotificationsBuilder')
-const UrlHelper = require('../Helpers/UrlHelper')
-const AsyncFormHelper = require('../Helpers/AsyncFormHelper')
-const _ = require('lodash')
-const UserAuditLogHandler = require('../User/UserAuditLogHandler')
-const AnalyticsRegistrationSourceHelper = require('../Analytics/AnalyticsRegistrationSourceHelper')
-const {
-  acceptsJson,
-} = require('../../infrastructure/RequestContentTypeDetection')
-const { hasAdminAccess } = require('../Helpers/AdminAuthorizationHelper')
-const Modules = require('../../infrastructure/Modules')
-const { expressify, promisify } = require('@overleaf/promise-utils')
-const { handleAuthenticateErrors } = require('./AuthenticationErrors')
-const EmailHelper = require('../Helpers/EmailHelper')
+import AuthenticationManager from './AuthenticationManager.mjs'
+import SessionManager from './SessionManager.mjs'
+import OError from '@overleaf/o-error'
+import LoginRateLimiter from '../Security/LoginRateLimiter.mjs'
+import UserUpdater from '../User/UserUpdater.mjs'
+import Metrics from '@overleaf/metrics'
+import logger from '@overleaf/logger'
+import querystring from 'node:querystring'
+import Settings from '@overleaf/settings'
+import basicAuth from 'basic-auth'
+import tsscmp from 'tsscmp'
+import UserHandler from '../User/UserHandler.mjs'
+import UserSessionsManager from '../User/UserSessionsManager.mjs'
+import Analytics from '../Analytics/AnalyticsManager.mjs'
+import passport from 'passport'
+import NotificationsBuilder from '../Notifications/NotificationsBuilder.mjs'
+import UrlHelper from '../Helpers/UrlHelper.mjs'
+import AsyncFormHelper from '../Helpers/AsyncFormHelper.mjs'
+import {
+  getRawReqInput,
+  parseReq,
+  z,
+} from '../../infrastructure/Validation.mjs'
+import _ from 'lodash'
+import UserAuditLogHandler from '../User/UserAuditLogHandler.mjs'
+import AnalyticsRegistrationSourceHelper from '../Analytics/AnalyticsRegistrationSourceHelper.mjs'
+import { acceptsJson } from '../../infrastructure/RequestContentTypeDetection.mjs'
+import AdminAuthorizationHelper from '../Helpers/AdminAuthorizationHelper.mjs'
+import Modules from '../../infrastructure/Modules.mjs'
+import { expressify, promisify } from '@overleaf/promise-utils'
+import { handleAuthenticateErrors } from './AuthenticationErrors.mjs'
+import EmailHelper from '../Helpers/EmailHelper.mjs'
+import SplitTestHandler from '../SplitTests/SplitTestHandler.mjs'
+
+const { hasAdminAccess } = AdminAuthorizationHelper
+
+// middleware schema is non-strict: it validates only the field this
+// middleware consumes; the route schema stays responsible for strictness
+const zipUrlQuerySchema = z.object({
+  query: z.object({ zipUrl: z.string().optional() }),
+})
 
 function send401WithChallenge(res) {
   res.setHeader('WWW-Authenticate', 'OverleafLogin')
@@ -36,7 +48,22 @@ function send401WithChallenge(res) {
 function checkCredentials(userDetailsMap, user, password) {
   const expectedPassword = userDetailsMap.get(user)
   const userExists = userDetailsMap.has(user) && expectedPassword // user exists with a non-null password
-  const isValid = userExists && tsscmp(expectedPassword, password)
+
+  let isValid = false
+  if (userExists) {
+    if (Array.isArray(expectedPassword)) {
+      const isValidPrimary = Boolean(
+        expectedPassword[0] && tsscmp(expectedPassword[0], password)
+      )
+      const isValidFallback = Boolean(
+        expectedPassword[1] && tsscmp(expectedPassword[1], password)
+      )
+      isValid = isValidPrimary || isValidFallback
+    } else {
+      isValid = tsscmp(expectedPassword, password)
+    }
+  }
+
   if (!isValid) {
     logger.err({ user }, 'invalid login details')
   }
@@ -47,18 +74,29 @@ function checkCredentials(userDetailsMap, user, password) {
   return isValid
 }
 
-function reduceStaffAccess(staffAccess) {
-  const reducedStaffAccess = {}
-  for (const field in staffAccess) {
-    if (staffAccess[field]) {
-      reducedStaffAccess[field] = true
-    }
+// Map a thrown @node-oauth/oauth2-server error to a stable, machine-readable
+// code that callers (e.g. git-bridge) can switch on. err.name values come
+// from the library's error classes (snake_case OAuth standard names per
+// RFC 6749/6750). The token_expired distinction is driven by a marker we
+// set ourselves in Oauth2ServerModel.getAccessToken, so it survives library
+// upgrades that might change error_description text.
+function _classifyOauthError(err) {
+  switch (err?.name) {
+    case 'invalid_token':
+      return err.overleafErrorCode === 'token_expired'
+        ? 'token_expired'
+        : 'token_invalid'
+    case 'invalid_request':
+      return err.overleafErrorCode === 'token_malformed'
+        ? 'token_malformed'
+        : 'invalid_request'
+    case 'insufficient_scope':
+      return 'insufficient_scope'
+    case 'unauthorized_request':
+      return 'unauthorized_request'
+    default:
+      return 'unknown'
   }
-  return reducedStaffAccess
-}
-
-function userHasStaffAccess(user) {
-  return user.staffAccess && Object.values(user.staffAccess).includes(true)
 }
 
 // TODO: Finish making these methods async
@@ -82,12 +120,11 @@ const AuthenticationController = {
       analyticsId: user.analyticsId || user._id,
       alphaProgram: user.alphaProgram || undefined, // only store if set
       betaProgram: user.betaProgram || undefined, // only store if set
+      labsProgram: user.labsProgram, // always store, we could revert about 1 week after deploying this change.
     }
     if (user.isAdmin) {
       lightUser.isAdmin = true
-    }
-    if (userHasStaffAccess(user)) {
-      lightUser.staffAccess = reduceStaffAccess(user.staffAccess)
+      lightUser.adminRoles = user.adminRoles
     }
 
     callback(null, lightUser)
@@ -333,7 +370,7 @@ const AuthenticationController = {
 
   ipMatchCheck(req, user) {
     if (req.ip !== user.lastLoginIp) {
-      NotificationsBuilder.ipMatcherAffiliation(user._id).create(
+      NotificationsBuilder.ipMatcherAffiliation(user._id.toString()).create(
         req.ip,
         () => {}
       )
@@ -376,9 +413,11 @@ const AuthenticationController = {
       )
     }
 
-    // require this here because module may not be included in some versions
-    const Oauth2Server = require('../../../../modules/oauth2-server/app/src/Oauth2Server')
     const middleware = async (req, res, next) => {
+      const Oauth2Server = (
+        await import('../../../../modules/oauth2-server/app/src/Oauth2Server.mjs')
+      ).default
+
       const request = new Oauth2Server.Request(req)
       const response = new Oauth2Server.Response(res)
       try {
@@ -397,11 +436,14 @@ const AuthenticationController = {
           err.message === 'Invalid request: malformed authorization header'
         ) {
           err.code = 401
+          err.overleafErrorCode = 'token_malformed'
         }
         // send all other errors
-        res
-          .status(err.code)
-          .json({ error: err.name, error_description: err.message })
+        res.status(err.code).json({
+          error: err.name,
+          error_description: err.message,
+          error_code: _classifyOauthError(err),
+        })
       }
     }
     return expressify(middleware)
@@ -503,9 +545,12 @@ const AuthenticationController = {
 
   setRedirectInSession(req, value) {
     if (value == null) {
+      // the full query string is re-encoded into the post-login redirect
+      // path verbatim, never read by name here (case 1: verbatim forwarding)
+      const { query } = getRawReqInput(req)
       value =
-        Object.keys(req.query).length > 0
-          ? `${req.path}?${querystring.stringify(req.query)}`
+        Object.keys(query).length > 0
+          ? `${req.path}?${querystring.stringify(query)}`
           : `${req.path}`
     }
     if (
@@ -519,8 +564,9 @@ const AuthenticationController = {
   },
 
   _redirectToLoginOrRegisterPage(req, res) {
+    const { query } = parseReq(req, zipUrlQuerySchema, { logOnly: true })
     if (
-      req.query.zipUrl != null ||
+      query.zipUrl != null ||
       req.session.sharedProjectData ||
       req.path === '/user/subscription/new'
     ) {
@@ -536,7 +582,9 @@ const AuthenticationController = {
       'user not logged in so redirecting to login page'
     )
     AuthenticationController.setRedirectInSession(req)
-    const url = `/login?${querystring.stringify(req.query)}`
+    // the full query string is re-encoded into the login redirect URL
+    // verbatim, never read by name here (case 1: verbatim forwarding)
+    const url = `/login?${querystring.stringify(getRawReqInput(req).query)}`
     res.redirect(url)
     Metrics.inc('security.login-redirect')
   },
@@ -557,7 +605,9 @@ const AuthenticationController = {
       'user not logged in so redirecting to register page'
     )
     AuthenticationController.setRedirectInSession(req)
-    const url = `/register?${querystring.stringify(req.query)}`
+    // the full query string is re-encoded into the register redirect URL
+    // verbatim, never read by name here (case 1: verbatim forwarding)
+    const url = `/register?${querystring.stringify(getRawReqInput(req).query)}`
     res.redirect(url)
     Metrics.inc('security.login-redirect')
   },
@@ -613,6 +663,10 @@ function _afterLoginSessionSetup(req, user, callback) {
     }
     delete req.session.__tmp
     delete req.session.csrfSecret
+
+    // Populate the analyticsId cache in the session AFTER switching it into logged-in mode.
+    req.session.analyticsId = user.analyticsId
+
     req.session.save(function (err) {
       if (err) {
         OError.tag(err, 'error saving regenerated session after login', {
@@ -639,20 +693,27 @@ function _afterLoginSessionSetup(req, user, callback) {
 const _afterLoginSessionSetupAsync = promisify(_afterLoginSessionSetup)
 
 function _loginAsyncHandlers(req, user, anonymousAnalyticsId, isNewUser) {
-  UserHandler.populateTeamInvites(user, err => {
-    if (err != null) {
-      logger.warn({ err }, 'error setting up login data')
-    }
+  UserHandler.promises.populateTeamInvites(user).catch(err => {
+    logger.warn({ err }, 'error setting up login data')
+  })
+  SplitTestHandler.promises.userMaintenanceOnLogin(user).catch(err => {
+    const userId = user._id
+    logger.warn({ err, userId }, 'error cleaning up split-tests on login')
   })
   LoginRateLimiter.recordSuccessfulLogin(user.email, () => {})
   AuthenticationController._recordSuccessfulLogin(user._id, () => {})
   AuthenticationController.ipMatchCheck(req, user)
-  Analytics.recordEventForUserInBackground(user._id, 'user-logged-in', {
+  Analytics.recordEventForMongoUserInBackground(user, 'user-logged-in', {
     source: req.session.saml
       ? 'saml'
       : req.user_info?.auth_provider || 'email-password',
   })
-  Analytics.identifyUser(user._id, anonymousAnalyticsId, isNewUser)
+  Analytics.identifyUser(
+    user._id,
+    anonymousAnalyticsId,
+    isNewUser,
+    Boolean(user.labsProgram)
+  )
 
   logger.debug(
     { email: user.email, userId: user._id.toString() },
@@ -668,4 +729,4 @@ AuthenticationController.promises = {
   finishLogin: AuthenticationController._finishLoginAsync,
 }
 
-module.exports = AuthenticationController
+export default AuthenticationController

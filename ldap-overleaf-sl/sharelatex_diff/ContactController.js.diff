@@ -1,77 +1,95 @@
-5a6,7
-> import fs from 'node:fs'
-> import { Client } from 'ldapts'
-43a46,47
->   contacts = await getLdapContacts(contacts)
-> 
-55a60,129
-> }
-> 
-> async function getLdapContacts(contacts) {
->   if (process.env.LDAP_CONTACTS?.toLowerCase() !== 'true') {
->     return contacts
->   }
-> 
->   let client
->   let result = contacts
->   try {
->     const options = { url: process.env.LDAP_SERVER }
->     if (
->       process.env.LDAP_SERVER_CACERT &&
->       fs.existsSync(process.env.LDAP_SERVER_CACERT)
->     ) {
->       options.tlsOptions = {
->         ca: [fs.readFileSync(process.env.LDAP_SERVER_CACERT)],
->       }
->     }
->     client = new Client(options)
->     if (process.env.LDAP_BIND_USER) {
->       await client.bind(process.env.LDAP_BIND_USER, process.env.LDAP_BIND_PW)
->     }
->     const { searchEntries } = await client.search(process.env.LDAP_BASE, {
->       scope: 'sub',
->       filter: process.env.LDAP_CONTACT_FILTER,
->     })
->     const seen = new Set(
->       contacts
->         .filter(contact => typeof contact.email === 'string')
->         .map(contact => contact.email.trim().toLowerCase())
->     )
->     const additions = []
->     const attribute = value =>
->       (Array.isArray(value) ? value : [value]).find(
->         item => typeof item === 'string'
->       ) || ''
->     for (const entry of searchEntries) {
->       const emails = Array.isArray(entry.mail) ? entry.mail : [entry.mail]
->       for (const mail of emails) {
->         if (typeof mail !== 'string' || !mail.trim()) {
->           continue
->         }
->         const email = mail.trim()
->         const key = email.toLowerCase()
->         if (seen.has(key)) {
->           continue
->         }
->         seen.add(key)
->         additions.push({
->           email,
->           first_name: attribute(entry.givenName),
->           last_name: attribute(entry.sn),
->         })
->       }
->     }
->     result = contacts.concat(additions)
->   } catch (error) {
->     console.error('Could not load LDAP contacts:', error)
->   } finally {
->     if (client) {
->       try {
->         await client.unbind()
->       } catch (error) {
->         console.error('Could not unbind LDAP contacts client:', error)
->         result = contacts
->       }
->     }
->   }
->   return result
+--- ldap-overleaf-sl/sharelatex_ori/ContactController.js
++++ ldap-overleaf-sl/sharelatex/ContactController.js
+@@ -1,3 +1,5 @@
++import fs from 'node:fs'
++import { Client } from '/opt/ldap-overleaf-deps/ldap-deps.cjs'
+ import SessionManager from '../Authentication/SessionManager.mjs'
+ import ContactManager from './ContactManager.mjs'
+ import UserGetter from '../User/UserGetter.mjs'
+@@ -46,6 +48,8 @@
+ 
+   contacts = contacts.map(_formatContact)
+ 
++  contacts = await getLdapContacts(contacts)
++
+   const additionalContacts = await Modules.promises.hooks.fire(
+     'getContacts',
+     userId,
+@@ -58,6 +62,77 @@
+   })
+ }
+ 
++async function getLdapContacts(contacts) {
++  if (process.env.LDAP_CONTACTS?.toLowerCase() !== 'true') {
++    return contacts
++  }
++
++  let client
++  let result = contacts
++  try {
++    const options = { url: process.env.LDAP_SERVER }
++    if (
++      process.env.LDAP_SERVER_CACERT &&
++      fs.existsSync(process.env.LDAP_SERVER_CACERT)
++    ) {
++      options.tlsOptions = {
++        ca: [fs.readFileSync(process.env.LDAP_SERVER_CACERT)],
++      }
++    }
++    client = new Client(options)
++    if (process.env.LDAP_BIND_USER) {
++      await client.bind(process.env.LDAP_BIND_USER, process.env.LDAP_BIND_PW)
++    }
++    const { searchEntries } = await client.search(process.env.LDAP_BASE, {
++      scope: 'sub',
++      filter: process.env.LDAP_CONTACT_FILTER,
++    })
++    const seen = new Set(
++      contacts
++        .filter(contact => typeof contact.email === 'string')
++        .map(contact => contact.email.trim().toLowerCase())
++    )
++    const additions = []
++    const attribute = value =>
++      (Array.isArray(value) ? value : [value]).find(
++        item => typeof item === 'string'
++      ) || ''
++    for (const entry of searchEntries) {
++      const emails = Array.isArray(entry.mail) ? entry.mail : [entry.mail]
++      for (const mail of emails) {
++        if (typeof mail !== 'string' || !mail.trim()) {
++          continue
++        }
++        const email = mail.trim()
++        const key = email.toLowerCase()
++        if (seen.has(key)) {
++          continue
++        }
++        seen.add(key)
++        additions.push({
++          email,
++          first_name: attribute(entry.givenName),
++          last_name: attribute(entry.sn),
++          type: 'user',
++        })
++      }
++    }
++    result = contacts.concat(additions)
++  } catch (error) {
++    console.error('Could not load LDAP contacts:', error)
++  } finally {
++    if (client) {
++      try {
++        await client.unbind()
++      } catch (error) {
++        console.error('Could not unbind LDAP contacts client:', error)
++        result = contacts
++      }
++    }
++  }
++  return result
++}
++
+ export default {
+   getContacts: expressify(getContacts),
+ }
